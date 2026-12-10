@@ -1826,6 +1826,7 @@ def main():
                         PICOBIN_BLOCK_ITEM_2BS_IGNORED = 0x80 | 0x7e
                         PICOBIN_BLOCK_ITEM_2BS_LAST    = 0x80 | 0x7f
 
+                        # TODO: move these two into some utility module?
                         # should trim the binary up to firmware image end, leaving rest of flash like FS/EEPROM out.
                         def trim_image(Bimg: bytearray) -> bytearray:
                             binlen = len(Bimg)
@@ -1836,11 +1837,16 @@ def main():
                                 if pos < 0:
                                     pos = 0
                                 if len(set(Bimg[pos:pos+4096])) == 1:
+                                    if end - pos >= 4096*4: # only tolerate up to 4 pages without useful contents, after: reset end
+                                        end = binlen
                                     continue
                                 pagepos = pos+4096
+                                if end == binlen:
+                                    end = pagepos
                                 while pagepos > pos:
                                     pagepos -= 1
-                                    block_offs = 0
+                                    if len(Bimg[pagepos:pagepos+20]) < 20:
+                                        continue
                                     v = struct.unpack("<I", Bimg[pagepos:pagepos+4])
                                     if v[0] == PICOBIN_BLOCK_MARKER_START:
                                         # check if this is a valid end block
@@ -1863,11 +1869,13 @@ def main():
                             aligned_lenght = math.ceil(len(Bimg) / 4096) * 4096 if len(Bimg) / 4096 != 0 else 0
                             aligned_bimg = Bimg + bytes([0] * (aligned_lenght - len(Bimg)))
                             pos = len(aligned_bimg)
-                            while pos > 0:
+                            tlvpos = None
+                            while pos > aligned_lenght / 2: # inspect upper half of image for btstack storage
                                 pos -= 4096
                                 if aligned_bimg[pos:pos+7] == b"BTstack":
-                                    return pos
-                            return None
+                                    # we need only the first btstack tlv, in case if there are more than one inside the image.
+                                    tlvpos = pos
+                            return tlvpos
 
                         hash_f = open(EXT_DIR+"/extracted_rnode_firmware.version", "wb")
                         hash_f.write(v_str.encode("utf-8"))
@@ -1880,12 +1888,8 @@ def main():
                                 print("Reading whole flash...")
                                 for block in flasher.read_flash():
                                     full_binary += block
-                                if rnode.mcu != ROM.MCU_RP2040:
-                                    print("Postprocess: image trimming")
-                                    trimmed_image = trim_image(full_binary)
-                                else:
-                                    # TODO: implement working reliable trimming on rp2040
-                                    trimmed_image = full_binary
+                                print("Postprocess: image trimming")
+                                trimmed_image = trim_image(full_binary)
                                 bttlv_offs = find_btstack_tlv_offset(trimmed_image)
                                 if bttlv_offs is not None:
                                     print("Postprocess: extract btstack tlv sectors")
